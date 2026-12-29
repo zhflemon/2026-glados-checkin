@@ -27,4 +27,5 @@ jobs:
         env:
           GLADOS_COOKIE: ${{ secrets.GLADOS_COOKIE }}
           GLADOS_USER_AGENT: ${{ vars.GLADOS_USER_AGENT || secrets.GLADOS_USER_AGENT }}
+          GLADOS_DOMAINS: ${{ vars.GLADOS_DOMAINS || '' }}
         run: python update_streak.py

@@ -39,7 +39,11 @@ DOMAINS = [
     "https://glados.space",
     # 旧域名留作最后回退（2026-11-17 实测仍在线）
     "https://glados.one",
+    # Railgun 同生态站点，使用无 challenge 的直签协议
+    "https://railgun.info",
 ]
+RAILGUN_DOMAIN = "https://railgun.info"
+DIRECT_CHECKIN_DOMAINS = frozenset({RAILGUN_DOMAIN})
 
 DEFAULT_USER_AGENT = (
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
@@ -197,6 +201,26 @@ def get_session_cookie_kind(cookie_header):
     if set(LEGACY_SESSION_COOKIES).issubset(names):
         return 'koa'
     return None
+
+
+def configured_domains():
+    """Return explicit GLADOS_DOMAINS entries, or None when unset/invalid."""
+    raw = os.environ.get("GLADOS_DOMAINS", "").strip()
+    if not raw:
+        return None
+    candidates = [item.strip().rstrip('/') for item in re.split(r'[,\s]+', raw) if item.strip()]
+    valid = tuple(item for item in candidates if item.startswith(('https://', 'http://')))
+    return valid or None
+
+
+def default_domains(cookie_header):
+    """Legacy Koa sessions belong to Railgun; current gld sessions start with glados.cloud."""
+    explicit = configured_domains()
+    if explicit:
+        return explicit
+    if get_session_cookie_kind(cookie_header) == 'koa':
+        return (RAILGUN_DOMAIN,) + tuple(d for d in DOMAINS if d != RAILGUN_DOMAIN)
+    return tuple(DOMAINS)
 
 def get_cookies():
     raw = os.environ.get("GLADOS_COOKIE", "")
@@ -479,8 +503,9 @@ def is_normal_checkin_result(result):
         return True
 
     # GLaDOS has historically used code=0 for successful check-ins. Newer
-    # duplicate/observation responses can use code=1 and are handled above.
-    return result.get('code') == 0
+    # duplicate/observation responses use code=1, including Railgun's
+    # "Already checked in today. Come back tomorrow." without a GLaDOS marker.
+    return result.get('code') == 0 or is_repeat_checkin_result(result)
 
 
 REPEAT_CHECKIN_MESSAGES = (
@@ -634,7 +659,8 @@ def points_read_error(result):
 class GLaDOS:
     def __init__(self, cookie):
         self.cookie = cookie
-        self.domain = DOMAINS[0]
+        self.domains = default_domains(cookie)
+        self.domain = self.domains[0]
         self.email = "?"
         self.left_days = "?"
         self.points = "?"
@@ -651,7 +677,7 @@ class GLaDOS:
         self.exchange_result = ""
         self.plan = "?"
         self.session_cookie_kind = get_session_cookie_kind(cookie)
-        if self.session_cookie_kind != 'gld':
+        if self.session_cookie_kind != 'gld' and self.domain != RAILGUN_DOMAIN:
             log(
                 "⚠️ Cookie 未包含完整的 gld:sess 与 gld:sess.sig；"
                 "2026-09 新版接口可能返回“没有权限”"
@@ -664,7 +690,7 @@ class GLaDOS:
         # Keep only fixed, non-secret failure metadata after all domains fail.
         submission = method == 'POST' and path == '/api/user/checkin'
         failure = {'request_failed': True, 'reason': 'submission-unknown' if submission else 'request-failed'}
-        targets = DOMAINS if domains is None else domains
+        targets = self.domains if domains is None else domains
         if submission:
             targets = tuple(targets)[:1]
         for d in targets:
@@ -696,6 +722,9 @@ class GLaDOS:
                             message = str(payload.get('message', '')).strip().lower()
                             valid_code = type(code) in (int, str) and code in (0, 1, '0', '1')
                             known_message = message == 'checkin!' or message.startswith(NORMAL_CHECKIN_MESSAGES)
+                            if d in DIRECT_CHECKIN_DOMAINS and not known_message:
+                                # Railgun returns code=0 with points/today/list and no message.
+                                known_message = any(key in payload for key in ('points', 'today', 'list'))
                             if not (valid_code and known_message):
                                 return failure
                         self.domain = d # Remember working domain
@@ -834,7 +863,11 @@ class GLaDOS:
         return False
 
     def checkin(self):
-        """执行签到"""
+        """执行签到；Railgun 站点使用无 challenge 的直签协议。"""
+        if self.domain in DIRECT_CHECKIN_DOMAINS:
+            return self.req('POST', '/api/user/checkin', {
+                'token': urlsplit(self.domain).hostname,
+            }, domains=(self.domain,))
         challenge = self.req('GET', '/api/user/checkin/challenge')
         if is_non_retryable_checkin_result(challenge) or is_missing_api_response(challenge):
             return challenge
@@ -864,8 +897,9 @@ class GLaDOS:
         }, domains=(domain,))
 
     def exchange(self, plan):
-        """兑换会员天数：表单提交 planType (plan100/plan200/plan500)"""
-        return self.req('POST', '/api/user/exchange', {'planType': plan}, form=True)
+        """兑换会员天数：Railgun 用 JSON，glados.cloud 系用表单提交 planType"""
+        return self.req('POST', '/api/user/exchange', {'planType': plan},
+                        form=self.domain not in DIRECT_CHECKIN_DOMAINS)
 
 # ================= 自动兑换 (#11) =================
 

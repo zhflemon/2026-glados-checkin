@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 BROWSER_CHANNELS = ('chrome', 'msedge', None)
 CHECKIN_PAGE_PATH = '/console/checkin'
-DOMAINS = ('https://glados.cloud', 'https://glados.rocks', 'https://glados.network', 'https://glados.space', 'https://glados.one')
+DOMAINS = ('https://glados.cloud', 'https://glados.rocks', 'https://glados.network', 'https://glados.space', 'https://glados.one', 'https://railgun.info')
 RESULT_WAIT_SECONDS = 150
 SESSION_COOKIE_NAMES = ('gld:sess', 'gld:sess.sig', 'koa:sess', 'koa:sess.sig')
 
